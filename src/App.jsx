@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import { useState, useMemo } from "react";
 
 // 100 registros reales de la encuesta: [horasSemanales, consultasDiarias, promedioNotas]
 const SURVEY_DATA = [
@@ -41,10 +41,16 @@ const MODELS = {
     accentSoft: "#eef2ff",
     accentBorder: "#c7d2fe",
     defaultSim: 10,
-    aPriori:
+    extremeDetail: "48 h y 67 h (2 registros)",
+    iqrFence: "20,5 h",
+    aPrioriFull:
       "La nube de puntos se concentra mayoritariamente entre 1 y 15 horas semanales con notas repartidas entre 4,0 y 7,0. A priori se observa una alta dispersión vertical y una tendencia ascendente muy leve, con dos casos extremos (48 h y 67 h).",
-    pertinencia:
-      "El modelo lineal simple NO es pertinente para predecir el promedio de notas. Un coeficiente de determinación tan bajo demuestra que las horas de uso de IA por sí solas no explican el rendimiento académico; estudiantes con igual dedicación horaria obtienen calificaciones muy distintas.",
+    aPrioriFiltered:
+      "Al aplicar el filtro de sensibilidad visual y excluir los casos extremos (> 40 h: 48 h y 67 h), el rango observado queda entre 1 y 30 horas semanales (n = 98). Persiste una amplia dispersión vertical de calificaciones entre 4,0 y 7,0 y una tendencia lineal positiva leve.",
+    pertinenciaLead:
+      "El modelo lineal simple NO es pertinente para predecir el promedio de notas.",
+    pertinenciaTail:
+      "demuestra que las horas de uso de IA por sí solas no explican el rendimiento académico; estudiantes con igual dedicación horaria obtienen calificaciones muy distintas.",
   },
   consultas: {
     key: "consultas",
@@ -57,14 +63,35 @@ const MODELS = {
     accentSoft: "#f0fdfa",
     accentBorder: "#99f6e4",
     defaultSim: 15,
-    aPriori:
-      "Los puntos muestran una inclinación positiva algo más visible que en el Modelo 1, especialmente entre 2 y 39 consultas diarias, junto a un valor atípico extremo de 67 consultas. Sin embargo, persiste una amplia dispersión vertical de notas.",
-    pertinencia:
-      "Aunque presenta una asociación ligeramente superior al primer modelo, el modelo lineal simple sigue siendo INADECUADO como predictor confiable. Más del 88% de la variabilidad de las notas depende de otros factores ajenos a la cantidad de mensajes enviados a la IA.",
+    extremeDetail: "67 consultas (1 registro)",
+    iqrFence: "32,5 consultas",
+    aPrioriFull:
+      "Los puntos muestran una inclinación positiva algo más visible que en el Modelo 1, especialmente entre 2 y 39 consultas diarias, junto a un valor extremo de 67 consultas. Sin embargo, persiste una amplia dispersión vertical de notas.",
+    aPrioriFiltered:
+      "Al aplicar el filtro de sensibilidad visual y excluir el caso extremo (> 40 consultas: 67 consultas), el rango observado queda entre 2 y 39 consultas diarias (n = 99). Aunque la inclinación positiva es algo mayor que en el Modelo 1, se mantiene una alta dispersión vertical de notas.",
+    pertinenciaLead:
+      "Aunque presenta una asociación ligeramente superior al primer modelo, el modelo lineal simple sigue siendo INADECUADO como predictor confiable.",
+    pertinenciaTail:
+      "de la variabilidad de las notas depende de otros factores ajenos a la cantidad de mensajes enviados a la IA.",
   },
 };
 
 function computeRegression(points, xKey) {
+  if (!points || points.length <= 2) {
+    return {
+      valid: false,
+      n: points ? points.length : 0,
+      meanX: 0,
+      meanY: 0,
+      slope: 0,
+      intercept: 0,
+      r: 0,
+      r2: 0,
+      r2Adj: 0,
+      stdError: 0,
+    };
+  }
+
   const n = points.length;
   const meanX = points.reduce((acc, p) => acc + p[xKey], 0) / n;
   const meanY = points.reduce((acc, p) => acc + p.nota, 0) / n;
@@ -81,6 +108,21 @@ function computeRegression(points, xKey) {
     syy += dy * dy;
   }
 
+  if (sxx === 0 || syy === 0) {
+    return {
+      valid: false,
+      n,
+      meanX,
+      meanY,
+      slope: 0,
+      intercept: meanY,
+      r: 0,
+      r2: 0,
+      r2Adj: 0,
+      stdError: 0,
+    };
+  }
+
   const slope = sxy / sxx;
   const intercept = meanY - slope * meanX;
   const r = sxy / Math.sqrt(sxx * syy);
@@ -94,7 +136,7 @@ function computeRegression(points, xKey) {
   }
   const stdError = Math.sqrt(sse / (n - 2));
 
-  return { n, meanX, meanY, slope, intercept, r, r2, r2Adj, stdError };
+  return { valid: true, n, meanX, meanY, slope, intercept, r, r2, r2Adj, stdError };
 }
 
 function getCorrelationStrength(r) {
@@ -107,13 +149,56 @@ function getCorrelationStrength(r) {
   return `Muy fuerte (${dir})`;
 }
 
+function formatNum(num, decimals = 2) {
+  return num.toFixed(decimals).replace(".", ",");
+}
+
+function getClippedLineSegment(stats, minX, maxX, yFloor = 1.0, yCeiling = 7.0) {
+  if (!stats.valid || maxX <= minX) return null;
+
+  let x1 = minX;
+  let y1 = stats.intercept + stats.slope * x1;
+  let x2 = maxX;
+  let y2 = stats.intercept + stats.slope * x2;
+
+  if (stats.slope > 0) {
+    if (y2 < yFloor || y1 > yCeiling) return null;
+    if (y1 < yFloor) {
+      x1 = (yFloor - stats.intercept) / stats.slope;
+      y1 = yFloor;
+    }
+    if (y2 > yCeiling) {
+      x2 = (yCeiling - stats.intercept) / stats.slope;
+      y2 = yCeiling;
+    }
+  } else if (stats.slope < 0) {
+    if (y1 < yFloor || y2 > yCeiling) return null;
+    if (y1 > yCeiling) {
+      x1 = (yCeiling - stats.intercept) / stats.slope;
+      y1 = yCeiling;
+    }
+    if (y2 < yFloor) {
+      x2 = (yFloor - stats.intercept) / stats.slope;
+      y2 = yFloor;
+    }
+  } else if (y1 < yFloor || y1 > yCeiling) {
+    return null;
+  }
+
+  if (x2 <= x1) return null;
+  return { x1, y1, x2, y2 };
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState("horas"); // "horas" | "consultas" | "comparativa"
   const [showLine, setShowLine] = useState(true);
   const [showResiduals, setShowResiduals] = useState(false);
   const [excludeOutliers, setExcludeOutliers] = useState(false);
   const [hoveredPoint, setHoveredPoint] = useState(null);
-  const [simValues, setSimValues] = useState({ horas: 10, consultas: 15 });
+  const [simValues, setSimValues] = useState({
+    horas: MODELS.horas.defaultSim,
+    consultas: MODELS.consultas.defaultSim,
+  });
 
   const currentModel = MODELS[activeTab === "comparativa" ? "horas" : activeTab];
 
@@ -121,6 +206,25 @@ export default function App() {
     if (!excludeOutliers) return SURVEY_DATA;
     return SURVEY_DATA.filter((d) => d[currentModel.key] <= 40);
   }, [excludeOutliers, currentModel.key]);
+
+  // Agrupación por coordenada exacta para informar cuando hay puntos superpuestos
+  const coordCounts = useMemo(() => {
+    const counts = new Map();
+    for (const d of filteredData) {
+      const key = `${d[currentModel.key]}-${d.nota.toFixed(1)}`;
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    return counts;
+  }, [filteredData, currentModel.key]);
+
+  const { minObservedX, maxObservedX } = useMemo(() => {
+    if (filteredData.length === 0) return { minObservedX: 0, maxObservedX: 40 };
+    const xs = filteredData.map((d) => d[currentModel.key]);
+    return {
+      minObservedX: Math.min(...xs),
+      maxObservedX: Math.max(...xs),
+    };
+  }, [filteredData, currentModel.key]);
 
   const stats = useMemo(
     () => computeRegression(filteredData, currentModel.key),
@@ -134,9 +238,17 @@ export default function App() {
     []
   );
 
-  const maxX = excludeOutliers ? 40 : 70;
-  const simX = Math.min(simValues[currentModel.key], maxX);
-  const predictedNote = Math.min(7.0, Math.max(1.0, stats.intercept + stats.slope * simX));
+  // Rango visual del eje X y valor acotado del simulador dentro del rango muestral real
+  const axisMaxX = excludeOutliers ? 40 : 70;
+  const simX = Math.min(
+    maxObservedX,
+    Math.max(minObservedX, simValues[currentModel.key])
+  );
+
+  const rawPredictedNote = stats.intercept + stats.slope * simX;
+  const isTruncatedHigh = rawPredictedNote > 7.0;
+  const isTruncatedLow = rawPredictedNote < 1.0;
+  const predictedNote = Math.min(7.0, Math.max(1.0, rawPredictedNote));
 
   // Dimensiones del gráfico SVG
   const width = 680;
@@ -148,7 +260,7 @@ export default function App() {
   const yMin = 3.8;
   const yMax = 7.2;
 
-  const scaleX = (val) => pad.left + (val / maxX) * plotW;
+  const scaleX = (val) => pad.left + (val / axisMaxX) * plotW;
   const scaleY = (val) => pad.top + ((yMax - val) / (yMax - yMin)) * plotH;
 
   const xTicks = excludeOutliers
@@ -156,24 +268,30 @@ export default function App() {
     : [0, 10, 20, 30, 40, 50, 60, 70];
   const yTicks = [4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0];
 
-  const lineStartY = stats.intercept;
-  const lineEndY = stats.intercept + stats.slope * maxX;
+  // Calcular los 3 tramos (extrapolación izq., rango observado, extrapolación der.)
+  const observedLine = getClippedLineSegment(stats, minObservedX, maxObservedX);
+  const leftExtrapLine = getClippedLineSegment(stats, 0, minObservedX);
+  const rightExtrapLine = getClippedLineSegment(stats, maxObservedX, axisMaxX);
+  const unexplainedPct = (1 - stats.r2) * 100;
 
   return (
     <div className="app-shell">
       <style>{styles}</style>
 
-      {/* Encabezado */}
+      {/* Encabezado alineado con el título oficial del proyecto */}
       <header className="hero">
         <div className="hero-inner">
           <div className="hero-top">
             <span className="pill-tag">Estadística · Evaluación Sumativa 4</span>
             <span className="sample-pill">Muestra: n = 100 estudiantes</span>
           </div>
-          <h1>Uso de Inteligencia Artificial y Rendimiento Académico</h1>
+          <h1>
+            Relación entre las horas de uso semanal de Inteligencia Artificial, la frecuencia
+            de consultas diarias y el promedio de notas en estudiantes de educación superior
+          </h1>
           <p className="subtitle">
-            Exploración interactiva de correlación y regresión lineal simple entre hábitos de uso
-            de IA generativa y promedio de notas en estudiantes de educación superior en Chile.
+            Exploración interactiva de correlación y regresión lineal simple sobre hábitos de
+            uso de IA generativa y rendimiento académico en escala chilena (1,0 a 7,0).
           </p>
           <div className="team-row">
             <span>Sergio Cortez · Fabián Díaz · Matías Guzmán · Esteban Lillo</span>
@@ -227,7 +345,7 @@ export default function App() {
               <div className="card kpi-card">
                 <span className="kpi-label">Coeficiente de Correlación (r)</span>
                 <div className="kpi-value" style={{ color: currentModel.accent }}>
-                  {stats.r.toFixed(4).replace(".", ",")}
+                  {formatNum(stats.r, 4)}
                 </div>
                 <span className="kpi-sub">{getCorrelationStrength(stats.r)}</span>
               </div>
@@ -235,7 +353,7 @@ export default function App() {
               <div className="card kpi-card">
                 <span className="kpi-label">Coeficiente de Determinación (R²)</span>
                 <div className="kpi-value" style={{ color: currentModel.accent }}>
-                  {(stats.r2 * 100).toFixed(2).replace(".", ",")}%
+                  {formatNum(stats.r2 * 100, 2)}%
                 </div>
                 <div className="mini-bar-track">
                   <div
@@ -247,19 +365,18 @@ export default function App() {
                   />
                 </div>
                 <span className="kpi-sub">
-                  R² ajustado: {(stats.r2Adj * 100).toFixed(2).replace(".", ",")}% · Sin explicar:{" "}
-                  {((1 - stats.r2) * 100).toFixed(2).replace(".", ",")}%
+                  R² ajustado: {formatNum(stats.r2Adj * 100, 2)}% · Sin explicar:{" "}
+                  {formatNum(unexplainedPct, 2)}%
                 </span>
               </div>
 
               <div className="card kpi-card">
                 <span className="kpi-label">Ecuación de la Recta</span>
                 <div className="kpi-eq">
-                  ŷ = {stats.intercept.toFixed(4).replace(".", ",")} +{" "}
-                  {stats.slope.toFixed(4).replace(".", ",")}x
+                  ŷ = {formatNum(stats.intercept, 4)} + {formatNum(stats.slope, 4)}x
                 </div>
                 <span className="kpi-sub">
-                  Error estándar estimado: ±{stats.stdError.toFixed(2).replace(".", ",")} puntos
+                  1 error estándar residual (sₑ): ±{formatNum(stats.stdError, 2)} puntos
                 </span>
               </div>
 
@@ -267,7 +384,8 @@ export default function App() {
                 <span className="kpi-label">Pertinencia del Modelo Lineal</span>
                 <div className="verdict-badge">Inadecuado para predecir</div>
                 <span className="kpi-sub">
-                  n = {stats.n} observaciones {excludeOutliers ? "(sin extremos > 40)" : "(muestra completa)"}
+                  n = {stats.n} observaciones{" "}
+                  {excludeOutliers ? "(filtro visual ≤ 40)" : "(muestra completa)"}
                 </span>
               </div>
             </section>
@@ -308,15 +426,25 @@ export default function App() {
                       />
                       <span>Ver residuos</span>
                     </label>
-                    <label className="toggle">
+                    <label
+                      className="toggle"
+                      title="Filtro de sensibilidad visual para excluir los valores más extremos (>40); no corresponde al umbral estándar Q3 + 1,5·RIC"
+                    >
                       <input
                         type="checkbox"
                         checked={excludeOutliers}
                         onChange={(e) => setExcludeOutliers(e.target.checked)}
                       />
-                      <span>Ocultar extremos (&gt;40)</span>
+                      <span>Filtro visual: ocultar &gt;40</span>
                     </label>
                   </div>
+                </div>
+
+                <div className="filter-note">
+                  <strong>Nota metodológica del filtro (&gt;40):</strong> es un umbral de
+                  sensibilidad visual para evaluar el efecto de los casos más extremos (
+                  {currentModel.extremeDetail}), distinto al criterio estándar de rango
+                  intercuartílico (Q₃ + 1,5·RIC = {currentModel.iqrFence}).
                 </div>
 
                 <div className="svg-wrap">
@@ -329,6 +457,7 @@ export default function App() {
                     {/* Grilla horizontal */}
                     {yTicks.map((yt) => {
                       const yPos = scaleY(yt);
+                      const isCeiling = yt === 7.0;
                       return (
                         <g key={`y-${yt}`}>
                           <line
@@ -336,8 +465,9 @@ export default function App() {
                             x2={width - pad.right}
                             y1={yPos}
                             y2={yPos}
-                            stroke="#e2e8f0"
-                            strokeDasharray={yt === 4.0 ? "none" : "4 4"}
+                            stroke={isCeiling ? "#cbd5e1" : "#e2e8f0"}
+                            strokeWidth={isCeiling ? "1.3" : "1"}
+                            strokeDasharray={yt === 4.0 || isCeiling ? "none" : "4 4"}
                           />
                           <text
                             x={pad.left - 10}
@@ -345,11 +475,21 @@ export default function App() {
                             textAnchor="end"
                             className="axis-tick"
                           >
-                            {yt.toFixed(1).replace(".", ",")}
+                            {formatNum(yt, 1)}
                           </text>
                         </g>
                       );
                     })}
+
+                    {/* Etiqueta sutil del tope de escala 7,0 */}
+                    <text
+                      x={width - pad.right - 4}
+                      y={scaleY(7.0) - 6}
+                      textAnchor="end"
+                      className="ceiling-label"
+                    >
+                      Nota máxima (7,0)
+                    </text>
 
                     {/* Grilla vertical */}
                     {xTicks.map((xt) => {
@@ -414,9 +554,10 @@ export default function App() {
 
                     {/* Líneas de residuos */}
                     {showResiduals &&
+                      stats.valid &&
                       filteredData.map((d) => {
                         const xVal = d[currentModel.key];
-                        const pred = stats.intercept + stats.slope * xVal;
+                        const pred = Math.min(7.0, Math.max(1.0, stats.intercept + stats.slope * xVal));
                         return (
                           <line
                             key={`res-${d.id}`}
@@ -431,13 +572,40 @@ export default function App() {
                         );
                       })}
 
-                    {/* Recta de regresión */}
-                    {showLine && (
+                    {/* Recta de regresión acotada al rango observado y al tope 7,0 */}
+                    {/* Tramos de extrapolación (fuera del rango observado) en gris y punteados */}
+                    {showLine && stats.valid && leftExtrapLine && (
                       <line
-                        x1={scaleX(0)}
-                        y1={scaleY(lineStartY)}
-                        x2={scaleX(maxX)}
-                        y2={scaleY(lineEndY)}
+                        x1={scaleX(leftExtrapLine.x1)}
+                        y1={scaleY(leftExtrapLine.y1)}
+                        x2={scaleX(leftExtrapLine.x2)}
+                        y2={scaleY(leftExtrapLine.y2)}
+                        stroke="#94a3b8"
+                        strokeWidth="2.4"
+                        strokeDasharray="6 4"
+                        strokeLinecap="round"
+                      />
+                    )}
+                    {showLine && stats.valid && rightExtrapLine && (
+                      <line
+                        x1={scaleX(rightExtrapLine.x1)}
+                        y1={scaleY(rightExtrapLine.y1)}
+                        x2={scaleX(rightExtrapLine.x2)}
+                        y2={scaleY(rightExtrapLine.y2)}
+                        stroke="#94a3b8"
+                        strokeWidth="2.4"
+                        strokeDasharray="6 4"
+                        strokeLinecap="round"
+                      />
+                    )}
+
+                    {/* Tramo principal dentro del rango observado */}
+                    {showLine && stats.valid && observedLine && (
+                      <line
+                        x1={scaleX(observedLine.x1)}
+                        y1={scaleY(observedLine.y1)}
+                        x2={scaleX(observedLine.x2)}
+                        y2={scaleY(observedLine.y2)}
                         stroke={currentModel.accent}
                         strokeWidth="2.8"
                         strokeLinecap="round"
@@ -449,7 +617,7 @@ export default function App() {
                       const xVal = d[currentModel.key];
                       const cx = scaleX(xVal);
                       const cy = scaleY(d.nota);
-                      const isOutlier = xVal > 40;
+                      const isExtreme = xVal > 40;
                       const isHovered = hoveredPoint?.id === d.id;
 
                       return (
@@ -457,8 +625,8 @@ export default function App() {
                           key={d.id}
                           cx={cx}
                           cy={cy}
-                          r={isHovered ? 7.5 : isOutlier ? 6 : 4.8}
-                          fill={isOutlier ? "#f97316" : currentModel.accent}
+                          r={isHovered ? 7.5 : isExtreme ? 6 : 4.8}
+                          fill={isExtreme ? "#f97316" : currentModel.accent}
                           fillOpacity={isHovered ? 1 : 0.72}
                           stroke="#ffffff"
                           strokeWidth={isHovered ? 2.2 : 1.2}
@@ -470,7 +638,7 @@ export default function App() {
                     })}
 
                     {/* Marcador interactivo del simulador */}
-                    {showLine && (
+                    {showLine && stats.valid && (
                       <g>
                         <line
                           x1={scaleX(simX)}
@@ -501,15 +669,17 @@ export default function App() {
                       </g>
                     )}
 
-                    {/* Tooltip SVG inteligente */}
+                    {/* Tooltip SVG con ancho suficiente y aviso de puntos superpuestos */}
                     {hoveredPoint && (() => {
                       const xVal = hoveredPoint[currentModel.key];
                       const cx = scaleX(xVal);
                       const cy = scaleY(hoveredPoint.nota);
                       const pred = stats.intercept + stats.slope * xVal;
                       const diff = hoveredPoint.nota - pred;
-                      const boxW = 190;
-                      const boxH = 74;
+                      const sameCoordCount =
+                        coordCounts.get(`${xVal}-${hoveredPoint.nota.toFixed(1)}`) || 1;
+                      const boxW = 242;
+                      const boxH = sameCoordCount > 1 ? 88 : 74;
                       const tx = cx + boxW + 18 > width ? cx - boxW - 12 : cx + 12;
                       const ty = cy - boxH - 8 < pad.top ? cy + 12 : cy - boxH - 8;
 
@@ -522,20 +692,24 @@ export default function App() {
                             height={boxH}
                             rx="10"
                             fill="#0f172a"
-                            fillOpacity="0.94"
+                            fillOpacity="0.95"
                           />
                           <text x={tx + 12} y={ty + 20} fill="#94a3b8" fontSize="11" fontWeight="600">
-                            Estudiante #{hoveredPoint.id} {xVal > 40 ? "(Atípico)" : ""}
+                            Estudiante #{hoveredPoint.id} {xVal > 40 ? "(Extremo >40)" : ""}
                           </text>
                           <text x={tx + 12} y={ty + 38} fill="#ffffff" fontSize="12" fontWeight="600">
                             X = {xVal} {currentModel.unit} · Nota real ={" "}
-                            {hoveredPoint.nota.toFixed(1).replace(".", ",")}
+                            {formatNum(hoveredPoint.nota, 1)}
                           </text>
                           <text x={tx + 12} y={ty + 56} fill="#cbd5e1" fontSize="11">
-                            Predicho: {pred.toFixed(2).replace(".", ",")} (Error:{" "}
-                            {diff >= 0 ? "+" : ""}
-                            {diff.toFixed(2).replace(".", ",")})
+                            Recta: {formatNum(pred, 2)} (Residuo: {diff >= 0 ? "+" : ""}
+                            {formatNum(diff, 2)})
                           </text>
+                          {sameCoordCount > 1 && (
+                            <text x={tx + 12} y={ty + 74} fill="#fbbf24" fontSize="10.5" fontWeight="600">
+                              {sameCoordCount} estudiantes comparten este punto
+                            </text>
+                          )}
                         </g>
                       );
                     })()}
@@ -545,14 +719,28 @@ export default function App() {
                 <div className="legend-row">
                   <span>
                     <i className="dot-legend" style={{ background: currentModel.accent }} />
-                    Estudiantes encuestados
+                    Estudiantes encuestados (rango X: {minObservedX}–{maxObservedX})
                   </span>
                   <span>
                     <i className="dot-legend" style={{ background: "#f97316" }} />
-                    Casos extremos (&gt;40) / Punto simulado
+                    {excludeOutliers ? "Punto simulado" : "Casos extremos (>40) / Punto simulado"}
                   </span>
+                  {showLine && (
+                    <span>
+                      <i
+                        style={{
+                          display: "inline-block",
+                          width: 18,
+                          borderTop: "2.4px dashed #94a3b8",
+                          marginRight: 6,
+                          verticalAlign: "middle",
+                        }}
+                      />
+                      Proyección fuera de rango (extrapolación)
+                    </span>
+                  )}
                   <span className="legend-tip">
-                    Pasa el cursor sobre cualquier punto para inspeccionar su residuo
+                    Pasa el cursor sobre cualquier punto para ver su residuo
                   </span>
                 </div>
               </div>
@@ -561,8 +749,8 @@ export default function App() {
               <aside className="card sim-card">
                 <h3>Simulador de Predicción</h3>
                 <p className="sim-desc">
-                  Desliza para evaluar la recta en distintos niveles de uso y comprobar por qué la
-                  predicción resulta limitada.
+                  Desliza dentro del rango real observado ({minObservedX} a {maxObservedX}{" "}
+                  {currentModel.unit}) para evaluar la recta y verificar sus limitaciones.
                 </p>
 
                 <div className="slider-box">
@@ -574,8 +762,8 @@ export default function App() {
                   </div>
                   <input
                     type="range"
-                    min="0"
-                    max={maxX}
+                    min={minObservedX}
+                    max={maxObservedX}
                     step="1"
                     value={simX}
                     onChange={(e) =>
@@ -587,31 +775,36 @@ export default function App() {
                     style={{ accentColor: currentModel.accent }}
                   />
                   <div className="slider-scale">
-                    <span>0</span>
-                    <span>{Math.round(maxX / 2)}</span>
-                    <span>{maxX}</span>
+                    <span>Mín: {minObservedX}</span>
+                    <span>Máx: {maxObservedX}</span>
                   </div>
                 </div>
 
                 <div className="pred-result">
-                  <span className="pred-label">Promedio estimado por la recta (ŷ)</span>
-                  <div className="pred-number">
-                    {predictedNote.toFixed(2).replace(".", ",")}
-                  </div>
+                  <span className="pred-label">Promedio estimado en escala chilena (ŷ)</span>
+                  <div className="pred-number">{formatNum(predictedNote, 2)}</div>
                   <code className="pred-formula">
-                    ŷ = {stats.intercept.toFixed(4).replace(".", ",")} +{" "}
-                    {stats.slope.toFixed(4).replace(".", ",")} × {simX}
+                    ŷ = {formatNum(stats.intercept, 4)} + {formatNum(stats.slope, 4)} × {simX} ={" "}
+                    {formatNum(rawPredictedNote, 2)}
                   </code>
+
+                  {(isTruncatedHigh || isTruncatedLow) && (
+                    <div className="truncate-alert">
+                      {isTruncatedHigh
+                        ? `Nota: la ecuación lineal supera el máximo de la escala chilena (${formatNum(rawPredictedNote, 2)}), por lo que el valor mostrado se acota a 7,00.`
+                        : `Nota: la ecuación lineal cae bajo el mínimo de la escala chilena (${formatNum(rawPredictedNote, 2)}), por lo que el valor mostrado se acota a 1,00.`}
+                    </div>
+                  )}
                 </div>
 
                 <div className="warning-box">
                   <strong>Lectura crítica del simulador:</strong>
                   <p>
-                    Aunque el modelo estima una nota de{" "}
-                    <b>{predictedNote.toFixed(2).replace(".", ",")}</b>, el error estándar es de{" "}
-                    <b>±{stats.stdError.toFixed(2).replace(".", ",")}</b> y el R² apenas alcanza un{" "}
-                    <b>{(stats.r2 * 100).toFixed(2).replace(".", ",")}%</b>. Esto confirma que
-                    predecir notas solo con esta variable es estadísticamente poco confiable.
+                    Aunque el modelo estima una nota de <b>{formatNum(predictedNote, 2)}</b>,
+                    presenta <b>1 error estándar residual (sₑ) de ±{formatNum(stats.stdError, 2)}</b>{" "}
+                    puntos (no confundir con un intervalo de confianza al 95%) y un R² de apenas{" "}
+                    <b>{formatNum(stats.r2 * 100, 2)}%</b>. Esto confirma que predecir notas solo
+                    con esta variable es estadísticamente poco confiable.
                   </p>
                 </div>
               </aside>
@@ -621,25 +814,33 @@ export default function App() {
             <section className="analysis-grid">
               <div className="card info-card">
                 <h3>1. Interpretación del Diagrama de Dispersión (A priori)</h3>
-                <p>{currentModel.aPriori}</p>
+                <p>
+                  {excludeOutliers ? currentModel.aPrioriFiltered : currentModel.aPrioriFull}
+                </p>
               </div>
 
               <div className="card info-card">
                 <h3>2. Interpretación de r y R²</h3>
                 <p>
-                  El coeficiente de correlación <strong>r = {stats.r.toFixed(4).replace(".", ",")}</strong>{" "}
-                  evidencia una relación lineal <strong>{getCorrelationStrength(stats.r).toLowerCase()}</strong>.
-                  Por su parte, <strong>R² = {(stats.r2 * 100).toFixed(2).replace(".", ",")}%</strong>{" "}
-                  indica que solo esa pequeña fracción de la variación en las calificaciones se explica
-                  por {currentModel.xLabel.toLowerCase()}, mientras que el{" "}
-                  <strong>{((1 - stats.r2) * 100).toFixed(2).replace(".", ",")}%</strong> restante responde
-                  a otros factores.
+                  El coeficiente de correlación <strong>r = {formatNum(stats.r, 4)}</strong>{" "}
+                  evidencia una relación lineal{" "}
+                  <strong>{getCorrelationStrength(stats.r).toLowerCase()}</strong>. Por su parte,{" "}
+                  <strong>R² = {formatNum(stats.r2 * 100, 2)}%</strong> indica que solo esa
+                  pequeña fracción de la variación en las calificaciones se explica por{" "}
+                  {currentModel.xLabel.toLowerCase()}, mientras que el{" "}
+                  <strong>{formatNum(unexplainedPct, 2)}%</strong> restante responde a otros
+                  factores.
                 </p>
               </div>
 
               <div className="card info-card">
                 <h3>3. Análisis de Pertinencia</h3>
-                <p>{currentModel.pertinencia}</p>
+                <p>
+                  {currentModel.pertinenciaLead} Un coeficiente de determinación de{" "}
+                  <strong>{formatNum(stats.r2 * 100, 2)}%</strong> (con{" "}
+                  <strong>{formatNum(unexplainedPct, 2)}%</strong> sin explicar){" "}
+                  {currentModel.pertinenciaTail}
+                </p>
               </div>
 
               <div className="card info-card highlight-card">
@@ -650,12 +851,12 @@ export default function App() {
                     asistencia a clases y promedio previo.
                   </li>
                   <li>
-                    <strong>Enfoque cualitativo de uso:</strong> segmentar según <em>cómo</em> se usa la IA
-                    (pedir explicaciones paso a paso vs. copiar respuestas).
+                    <strong>Enfoque cualitativo de uso:</strong> segmentar según <em>cómo</em> se usa
+                    la IA (pedir explicaciones paso a paso vs. copiar respuestas).
                   </li>
                   <li>
-                    <strong>Modelos no lineales:</strong> evaluar rendimientos decrecientes donde un uso
-                    excesivo no produce mejoras adicionales en la nota.
+                    <strong>Modelos no lineales:</strong> evaluar rendimientos decrecientes donde un
+                    uso excesivo no produce mejoras adicionales en la nota.
                   </li>
                 </ul>
               </div>
@@ -665,12 +866,12 @@ export default function App() {
           /* Vista Comparativa de ambos modelos */
           <section className="compare-section">
             <div className="card">
-              <h2>Comparativa directa de ambos modelos (n = 100)</h2>
+              <h2>Comparativa directa de ambos modelos (muestra completa, n = 100)</h2>
               <p className="compare-intro">
-                Al contrastar las dos variables cuantitativas de uso de Inteligencia Artificial frente al
-                promedio de notas, la frecuencia de consultas diarias muestra un ajuste levemente mayor
-                que las horas semanales, pero ninguno alcanza un nivel explicativo suficiente para un
-                modelo lineal simple confiable.
+                Al contrastar las dos variables cuantitativas de uso de Inteligencia Artificial
+                frente al promedio de notas, la frecuencia de consultas diarias muestra un ajuste
+                levemente mayor que las horas semanales, pero ninguno alcanza un nivel explicativo
+                suficiente para un modelo lineal simple confiable.
               </p>
 
               <div className="table-wrap">
@@ -685,34 +886,45 @@ export default function App() {
                   <tbody>
                     <tr>
                       <td><strong>Correlación lineal (r)</strong></td>
-                      <td>{fullHorasStats.r.toFixed(4).replace(".", ",")} (Débil positiva)</td>
-                      <td><strong>{fullConsultasStats.r.toFixed(4).replace(".", ",")}</strong> (Débil positiva)</td>
+                      <td>
+                        {formatNum(fullHorasStats.r, 4)} (
+                        {getCorrelationStrength(fullHorasStats.r)})
+                      </td>
+                      <td>
+                        <strong>{formatNum(fullConsultasStats.r, 4)}</strong> (
+                        {getCorrelationStrength(fullConsultasStats.r)})
+                      </td>
                     </tr>
                     <tr>
                       <td><strong>Determinación (R²)</strong></td>
-                      <td>{(fullHorasStats.r2 * 100).toFixed(2).replace(".", ",")}%</td>
-                      <td><strong>{(fullConsultasStats.r2 * 100).toFixed(2).replace(".", ",")}%</strong></td>
+                      <td>{formatNum(fullHorasStats.r2 * 100, 2)}%</td>
+                      <td><strong>{formatNum(fullConsultasStats.r2 * 100, 2)}%</strong></td>
                     </tr>
                     <tr>
                       <td><strong>R² Ajustado</strong></td>
-                      <td>{(fullHorasStats.r2Adj * 100).toFixed(2).replace(".", ",")}%</td>
-                      <td>{(fullConsultasStats.r2Adj * 100).toFixed(2).replace(".", ",")}%</td>
+                      <td>{formatNum(fullHorasStats.r2Adj * 100, 2)}%</td>
+                      <td>{formatNum(fullConsultasStats.r2Adj * 100, 2)}%</td>
+                    </tr>
+                    <tr>
+                      <td><strong>Error estándar residual (sₑ)</strong></td>
+                      <td>±{formatNum(fullHorasStats.stdError, 2)} puntos</td>
+                      <td>±{formatNum(fullConsultasStats.stdError, 2)} puntos</td>
                     </tr>
                     <tr>
                       <td><strong>Ecuación estimada</strong></td>
                       <td>
-                        ŷ = {fullHorasStats.intercept.toFixed(4).replace(".", ",")} +{" "}
-                        {fullHorasStats.slope.toFixed(4).replace(".", ",")}x
+                        ŷ = {formatNum(fullHorasStats.intercept, 4)} +{" "}
+                        {formatNum(fullHorasStats.slope, 4)}x
                       </td>
                       <td>
-                        ŷ = {fullConsultasStats.intercept.toFixed(4).replace(".", ",")} +{" "}
-                        {fullConsultasStats.slope.toFixed(4).replace(".", ",")}x
+                        ŷ = {formatNum(fullConsultasStats.intercept, 4)} +{" "}
+                        {formatNum(fullConsultasStats.slope, 4)}x
                       </td>
                     </tr>
                     <tr>
                       <td><strong>Variabilidad NO explicada</strong></td>
-                      <td>{((1 - fullHorasStats.r2) * 100).toFixed(2).replace(".", ",")}%</td>
-                      <td>{((1 - fullConsultasStats.r2) * 100).toFixed(2).replace(".", ",")}%</td>
+                      <td>{formatNum((1 - fullHorasStats.r2) * 100, 2)}%</td>
+                      <td>{formatNum((1 - fullConsultasStats.r2) * 100, 2)}%</td>
                     </tr>
                     <tr>
                       <td><strong>¿Es pertinente la recta lineal simple?</strong></td>
@@ -728,7 +940,7 @@ export default function App() {
                 <div className="bar-item">
                   <div className="bar-head">
                     <span>Modelo 1: Varianza explicada por Horas semanales (R²)</span>
-                    <strong>{(fullHorasStats.r2 * 100).toFixed(2).replace(".", ",")}%</strong>
+                    <strong>{formatNum(fullHorasStats.r2 * 100, 2)}%</strong>
                   </div>
                   <div className="big-bar-track">
                     <div
@@ -741,7 +953,7 @@ export default function App() {
                 <div className="bar-item">
                   <div className="bar-head">
                     <span>Modelo 2: Varianza explicada por Consultas diarias (R²)</span>
-                    <strong>{(fullConsultasStats.r2 * 100).toFixed(2).replace(".", ",")}%</strong>
+                    <strong>{formatNum(fullConsultasStats.r2 * 100, 2)}%</strong>
                   </div>
                   <div className="big-bar-track">
                     <div
@@ -757,9 +969,10 @@ export default function App() {
               <h3>Conclusión clave de los modelos de regresión</h3>
               <p>
                 Usar más horas o enviar más consultas a la Inteligencia Artificial se asocia solo
-                levemente con mejores promedios. Lo determinante para el rendimiento académico no es la
-                cantidad bruta de uso de IA, sino la <strong>calidad del método de estudio</strong> y
-                variables académicas complementarias (esfuerzo individual, asistencia y hábitos previos).
+                levemente con mejores promedios. Lo determinante para el rendimiento académico no es
+                la cantidad bruta de uso de IA, sino la <strong>calidad del método de estudio</strong>{" "}
+                y variables académicas complementarias (esfuerzo individual, asistencia y hábitos
+                previos).
               </p>
             </div>
           </section>
@@ -798,7 +1011,7 @@ const styles = `
   }
 
   .hero {
-    background: rgba(255, 255, 255, 0.85);
+    background: rgba(255, 255, 255, 0.88);
     backdrop-filter: blur(10px);
     border-bottom: 1px solid var(--border);
     padding: 28px 20px 24px;
@@ -838,17 +1051,19 @@ const styles = `
 
   .hero h1 {
     margin: 0;
-    font-size: clamp(1.6rem, 2.8vw, 2.25rem);
+    font-size: clamp(1.35rem, 2.3vw, 1.9rem);
     font-weight: 800;
-    letter-spacing: -0.025em;
+    line-height: 1.25;
+    letter-spacing: -0.02em;
     color: #0f172a;
+    max-width: 980px;
   }
 
   .subtitle {
-    margin: 8px 0 12px;
-    max-width: 780px;
+    margin: 10px 0 12px;
+    max-width: 820px;
     color: var(--muted);
-    font-size: 0.98rem;
+    font-size: 0.96rem;
     line-height: 1.5;
   }
 
@@ -979,7 +1194,7 @@ const styles = `
   }
 
   .kpi-eq {
-    font-size: 1.12rem;
+    font-size: 1.08rem;
     font-weight: 700;
     color: #0f172a;
     background: #f8fafc;
@@ -990,8 +1205,9 @@ const styles = `
   }
 
   .kpi-sub {
-    font-size: 0.82rem;
+    font-size: 0.81rem;
     color: var(--muted);
+    line-height: 1.35;
   }
 
   .mini-bar-track {
@@ -1040,7 +1256,7 @@ const styles = `
     justify-content: space-between;
     align-items: flex-start;
     gap: 14px;
-    margin-bottom: 14px;
+    margin-bottom: 10px;
   }
 
   .card-header h2 {
@@ -1083,6 +1299,17 @@ const styles = `
     cursor: pointer;
   }
 
+  .filter-note {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 10px;
+    padding: 8px 12px;
+    margin-bottom: 12px;
+    font-size: 0.79rem;
+    color: #475569;
+    line-height: 1.45;
+  }
+
   .svg-wrap {
     width: 100%;
     overflow: hidden;
@@ -1103,6 +1330,12 @@ const styles = `
     font-size: 12px;
     font-weight: 700;
     fill: #334155;
+  }
+
+  .ceiling-label {
+    font-size: 10px;
+    font-weight: 600;
+    fill: #64748b;
   }
 
   .legend-row {
@@ -1197,11 +1430,23 @@ const styles = `
 
   .pred-formula {
     display: inline-block;
-    font-size: 0.8rem;
+    font-size: 0.78rem;
     background: #f1f5f9;
     color: #334155;
-    padding: 4px 10px;
+    padding: 5px 10px;
     border-radius: 8px;
+  }
+
+  .truncate-alert {
+    margin-top: 10px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: #fff7ed;
+    border: 1px solid #fed7aa;
+    color: #9a3412;
+    font-size: 0.78rem;
+    line-height: 1.4;
+    text-align: left;
   }
 
   .warning-box {
